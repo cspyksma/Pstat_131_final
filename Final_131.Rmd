@@ -1,0 +1,331 @@
+---
+title: "PSTAT 131 Final Project"
+author: "John Nicholson and Cole Spyksma"
+date: "2025-03-17"
+output: pdf_document
+execute: 
+  message: false
+  warning: false
+---
+
+```{r, warning=FALSE}
+# Load necessary libraries
+suppressPackageStartupMessages({library(tidyverse)
+library(fastDummies)
+library(gbm)
+library(randomForest)
+library(e1071)
+library(rsample)
+library(ROCR)
+library(caret)
+library(kknn)
+library(class)
+library(knitr)
+library(pROC)})
+
+```
+# 2025 MBA Admissions Classification Prediction
+
+## Intialization and Project Description 
+
+Education is a fundamental key to success in one's personal, professional, and
+social development. As many individuals pursue higher education it is pertinent
+to investigate what makes an applicant competitive and qualify the candidates 
+who are selected for admission. In this project, we utilize a data set of MBA
+applicants to the Wharton School of Business at the University of Pennsylvania.
+From this data set, we explore the types of candidates and their associated 
+statistics. In addition, we train and test many classification models including
+K-Nearest Neighbors, Logistical Regression, Random Forest, and Decision Trees 
+to predict if a certain applicant will be admitted. Our findings can help students
+pursuing an MBA to see if they have a chance of admission and areas to improve
+on based on other applicants. 
+
+# Tidying and Raw Data
+
+```{r}
+# Load in MBA Admissions data
+mba_data_raw <- read.csv("~/Downloads/mba.csv")
+
+# Handle missing values and remove duplicates
+mba_data_raw[mba_data_raw == ""] <- NA
+ mba_data_raw$admission[is.na(mba_data_raw$admission)] <- "Deny"
+ mba_data_raw$race[is.na(mba_data_raw$race)] <- "International"
+```
+
+In the original dataset there is a lot of missing and blank data. In place of this we are adding in that if there is nothing for admissions you were denied. The information for international students is there however in the race column often shows them as NA or blank so we are also labeling them as international students.
+
+```{r}
+mba_data <- na.omit(mba_data_raw)
+mba_data <- mba_data[!duplicated(mba_data), ]
+mba_data$gender <- tolower(mba_data$gender)
+
+mba_data$admission_binary <- ifelse(mba_data$admission == "Admit", 1, 0)
+
+mba_data$admission_outcome <- ifelse(mba_data$admission == "Admit", 1,
+                               ifelse(mba_data$admission == "Waitlist", 2, 0))
+
+mba_data <- mba_data %>%
+ mutate(across(where(is.character), as.factor))
+
+kable(head(mba_data %>% select(-application_id, -work_industry, -admission_outcome)))
+```
+# Exploratory Data Analysis
+
+## GPA of All Applications vs Admits
+
+```{r, warning=FALSE, message=FALSE}
+library(ggplot2)
+library(gridExtra)
+
+# Plot for all applicants
+gpa_dist <- ggplot(mba_data, aes(x = gpa)) +
+  geom_histogram(binwidth = 0.1, fill = "#7eb0d5", color = "black", alpha = 0.7) +
+  labs(title = "Distribution of GPA", x = "GPA", y = "Count") +
+  theme_minimal()
+
+admitted_students <- subset(mba_data, admission == "Admit")
+# Plot for admitted students
+admit_gpa <- ggplot(admitted_students, aes(x = gpa)) +
+  geom_histogram(binwidth = 0.1, fill = "#7eb0d5", color = "black", alpha = 0.7) +
+  labs(title = "GPA Distribution of Admitted Students", x = "GPA", y = "Count") +
+  theme_minimal()
+
+# Combine the plots side by side
+grid.arrange(gpa_dist, admit_gpa, ncol = 2)
+
+```
+The histogram of GPAs for students admitted to the University of Pennsylvania's MBA program reveals a distribution with a central tendency around a GPA of 3.4, displaying a fairly normal distribution with a slight left skew. This skewness indicates that while most admitted students boast high GPAs, there's a significant acceptance of students with lower GPAs around 3.2, highlighting a competitive but flexible admissions criterion. The GPA range extends from just below 3.0 to slightly under 3.8, suggesting that while higher GPAs enhance the likelihood of admission, the program does consider applicants with lower GPAs, possibly evaluating other strengths in their applications such as GMAT scores, professional experience, or leadership roles. This analysis suggests that prospective students should aim for at least a 3.4 GPA to be competitive; however, for those with GPAs on the lower end, emphasizing other aspects of their application can also be strategically beneficial. Thus, maintaining a strong academic record is crucial, but a well-rounded application can also significantly impact admission chances.
+
+## GMATS of All Applications vs Admits
+
+```{r}
+gmat_dist <- ggplot(mba_data, aes(x = gmat)) +
+  geom_density(fill = "#8bd3c7", alpha = 0.5) +
+  labs(title = "Distribution of GMAT", x = "GMAT Score", y = "Frequency") +
+  theme_minimal()
+
+admit_gmat <- ggplot(admitted_students, aes(x = gmat)) +
+  geom_density(fill = "#8bd3c7", alpha = 0.5) +
+  labs(title = "Distribution of GMAT Scores for Admitted Students", x = "GMAT Score", y = "Density") +
+  theme_minimal()
+
+# Combine the plots side by side
+grid.arrange(gmat_dist, admit_gmat, ncol = 2)
+```
+The two graphs provided depict the distribution of GMAT scores for all applicants versus those admitted into an MBA program, offering a stark contrast in scoring trends and highlighting the competitive nature of the admissions process. The first graph shows a broader distribution with a peak around 650, suggesting that the average applicant scores near this mark, but with a right-skewed distribution that extends towards higher scores. In comparison, the second graph, representing admitted students, shows a sharper and more symmetric peak around 700, indicating a higher average score among successful applicants and a narrower range predominantly between 650 and 750. This shift in the distribution peak from the general applicant pool to the admitted group underlines that higher GMAT scores significantly enhance an applicant's likelihood of admission, with scores around or above 700 being particularly favorable. For prospective students, these insights underscore the importance of targeting GMAT scores in the higher range to align with the profile of previously admitted students, reinforcing that a strong GMAT score is crucial for improving admission chances in competitive MBA programs.
+
+## Gender of Admits
+```{r}
+# Gender distribution
+barplot(table(admitted_students$gender), main = "Gender Distribution of Admitted Students", col = "#7eb0d5")
+```
+The bar chart illustrates the gender breakdown of students admitted to an MBA program, showing a nearly equal number of male and female students. This equitable distribution indicates that the admissions process might be gender-neutral, focusing on qualifications and merits rather than gender. On the other hand it could have been a meaningfully thought out plan of inclusion aimed at equality. 
+
+## Admits Undergratuate Majors
+```{r}
+# Undergraduate major distribution
+barplot(table(admitted_students$major), main = "Admitted Major Distribution", col = "#b2e061")
+```
+The bar chart  showcases the undergraduate majors of students admitted to the MBA program, The chart reveals that Humanities majors comprise the largest segment of admitted students, followed closely by Business majors, with STEM majors representing the smallest group. This distribution suggests that the MBA program values a broad range of academic backgrounds.
+
+# Creating Models
+We will now begin fitting models to the data to make predictions for admissions (admission_binary) based on the explanatory variables.
+
+## Dummy Variables
+```{r}
+# Select relevant columns and create dummy variables
+subset_mba <- mba_data %>% 
+  select(gpa, gmat, gender, race, work_exp, major, admission_binary)
+
+subset_mba <- dummy_cols(subset_mba, select_columns = c("gender", "race", "major"), remove_first_dummy = TRUE)
+subset_mba <- subset_mba %>% 
+  select(-gender, -race, -major)
+```
+
+Here we are creating dummy variables for Gender, Race, and Major. These dummy variables create new columns containing the classifications within the variables. For race we would see new columns such as race_white or race_black and the contents would be binary where it is either true or not true. This allows us to use numeric testing.
+# Data Split
+```{r}
+# Split the data into training and testing sets
+set.seed(3162025)
+train_test_split <- initial_split(subset_mba, prop = 0.70, strata = admission_binary)
+train_data <- training(train_test_split)
+test_data <- testing(train_test_split)
+```
+
+```{r}
+#ensure data split correctly
+nrow(train_data)/nrow(subset_mba)
+```
+
+
+## Defining Our K-Folds functions
+```{r}
+library(class)
+library(caret)
+
+# Define k-fold cross-validation function
+k_fold_cv <- function(data, model_func, k = 10, knn_k = 5) {
+  folds <- createFolds(data$admission_binary, k = k)
+  cv_results <- data.frame(
+    fold = integer(),
+    accuracy = numeric(),
+    stringsAsFactors = FALSE
+  )
+  
+  for (i in 1:k) {
+    train_fold <- data[-folds[[i]], ]
+    test_fold <- data[folds[[i]], ]
+    
+    if (is.character(model_func) && model_func == "knn") {
+      # For kNN, separate features and labels
+      train_features <- train_fold[, !names(train_fold) %in% c("admission_binary")]
+      test_features <- test_fold[, !names(test_fold) %in% c("admission_binary")]
+      train_labels <- train_fold$admission_binary
+      
+      # Perform kNN classification
+      predictions <- knn(train = train_features, test = test_features, cl = train_labels, k = knn_k)
+      accuracy <- mean(predictions == test_fold$admission_binary)
+    } else {
+      
+      model <- model_func(train_fold)
+      predictions <- predict(model, newdata = test_fold, type = "response")
+      predicted_classes <- ifelse(predictions > 0.5, 1, 0)
+      accuracy <- mean(predicted_classes == test_fold$admission_binary)
+    }
+    
+    cv_results <- rbind(cv_results, data.frame(fold = i, accuracy = accuracy))
+  }
+  
+  return(cv_results)
+}
+```
+
+Our function here is a method for conducting k-fold cross-validation on a dataset to evaluate the effectiveness and stability of machine learning models across different subsets of data. This function accepts three inputs: data, the dataset that will be analyzed; model_func, a function defined by the user that trains a model on the provided data; and k, the number of times the data is split for validation. The function starts by dividing the data into k subsets using the createFolds method, ensuring each subset serves once as a test set and k-1 times as a training set. Inside a loop that iterates through each fold, it segregates the data into training and testing sets accordingly, applies the model_func to train on the training set, and then predicts outcomes on the testing set. These predictions are compared against the actual outcomes to compute accuracy, capturing the model's performance for that specific fold. After iterating through all folds, the function aggregates these accuracies and returns them, providing a comprehensive view of the model’s performance consistency across different parts of the dataset.
+
+## Model Building
+
+We now build a comprehensive machine learning pipeline to predict mental health categories using multiple classification models. We implemented 5 models: Logistic Regression, Random Forest, Gradient Boosted Trees, Support Vector Machines (SVM), K-Nearest Neighbors. To evaluate these models, we employed 10-fold cross-validation stratified by the target variable, focusing on accuracy and ROC-AUC metrics to ensure robust performance assessments. After tuning, the best hyperparameters were used to finalize the workflows, and the models were retrained on the entire training dataset to maximize their predictive accuracy.  This workflow allowed us to systematically explore various models and identify the most effective one for predicting admittance outcomes, ensuring methodological rigor and reproducibility.
+
+```{r}
+# Define model functions for k-fold CV
+logistic_model_func <- function(data) {
+  glm(admission_binary ~ ., data = data, family = binomial)
+}
+
+boosted_model_func <- function(data) {
+  gbm(admission_binary ~ ., data = data, distribution = "bernoulli", 
+      n.trees = 1000, shrinkage = 0.01, verbose = FALSE)
+}
+
+rf_model_func <- function(data) {
+  randomForest(admission_binary ~ ., data = data, importance = TRUE)
+}
+
+svm_model_func <- function(data) {
+  svm(admission_binary ~ ., data = data, kernel = "radial", cost = 1, probability = TRUE, gamma=1)
+}
+```
+
+
+
+## Model Comparison
+here we've implemented a k-fold cross-validation procedure to systematically evaluate several machine learning models on our data. I've chosen a k value of 10 to ensure each model is tested thoroughly but efficiently. Each model is invoked through a custom function, k_fold_cv, that I've designed to train on nine folds of the data and test on the remaining fold, cycling through all ten folds to ensure each is used as a test set once. Overall, this setup is intended to provide a comprehensive comparison of model performances, helping identify which model offers the best generalization capability on unseen data. This comparison is critical for selecting the most suitable model for deployment in predictive tasks.
+```{r, cache = TRUE, warning= FALSE, message = FALSE}
+# Perform k-fold cross-validation for each model
+set.seed(3162025)
+k <- 10
+
+logistic_cv <- k_fold_cv(train_data, logistic_model_func, k) # Logisitc Regression
+boosted_cv <- k_fold_cv(train_data, boosted_model_func, k) # Boosted Tree
+rf_cv <- k_fold_cv(train_data, rf_model_func, k) # Random Forest
+svm_cv <- k_fold_cv(train_data, svm_model_func, k) # Support Vector Machine
+knn_cv <- k_fold_cv(train_data, model_func = "knn", k = 10, knn_k = 5) #KNN
+```
+
+
+# Compare Results
+```{r}
+# Summarize cross-validation results
+cv_results <- data.frame(
+  Model = c("Logistic Regression", "Boosted Model", "Random Forest", "SVM", "KNN"),
+  Mean_Accuracy = c(
+    mean(logistic_cv$accuracy),
+    mean(boosted_cv$accuracy),
+    mean(rf_cv$accuracy),
+    mean(svm_cv$accuracy),
+    mean(knn_cv$accuracy)
+  )
+)
+
+kable(cv_results)
+```
+
+We observe the following mean accuracies: Logistic Regression achieved the highest accuracy at approximately 0.8526, followed closely by the Support Vector Machine (SVM) model at about 0.8551. The Boosted Model and Random Forest showed slightly lower performances with accuracies of 0.8521 and 0.8471, respectively. The K-Nearest Neighbors (KNN) model had the lowest mean accuracy among the tested models at 0.8233. This comparative analysis indicates that SVM and Logistic Regression models are relatively more effective for this specific dataset under the parameters and conditions tested. The higher performance of Logistic Regression and SVM could be attributed to their ability to handle linear separabilities and non-linear boundaries effectively within the dataset. Meanwhile, the KNN model's lower performance might be due to its sensitivity to the local data structure and noise, which affects its generalization capability when compared to the other models. These findings suggest that for this particular dataset, models that can manage both linear relationships and complex patterns in the data without overfitting (like SVM and Logistic Regression) are preferable. 
+
+```{r, cache = TRUE}
+# Select the best model based on cross-validation performance
+best_model_name <- cv_results$Model[which.max(cv_results$Mean_Accuracy)]
+# Train the best model on the full training data
+if (best_model_name == "Logistic Regression") {
+  best_model <- logistic_model_func(train_data)
+} else if (best_model_name == "Boosted Model") {
+  best_model <- boosted_model_func(train_data)
+} else if (best_model_name == "Random Forest") {
+  best_model <- rf_model_func(train_data)
+} else if (best_model_name == "SVM") {
+  best_model <- svm_model_func(train_data)
+} else if (best_model_name == "KNN"){
+  best_model <- knn_cv <- k_fold_cv(train_data, model_func = "knn", k = 10, knn_k = 5)
+}
+```
+
+## ROC Curve
+
+Running a Receiver Operating Characteristic (ROC) curve is essential in evaluating classification models, particularly for binary classification problems, as it provides a comprehensive measure of model performance across various decision thresholds. The ROC curve plots the true positive rate (sensitivity) against the false positive rate (1 - specificity). This is crucial for identifying the most suitable threshold that balances sensitivity and specificity according to specific operational needs. The area under the ROC curve (AUC) provides a single scalar value summarizing the model’s ability to discriminate between positive and negative classes, with a value of 1.0 representing perfect discrimination and 0.5 denoting no discriminative power. Therefore, the ROC curve and AUC are invaluable tools for selecting the optimal model and configuring it for practical application, ensuring that the chosen model performs effectively in distinguishing class memberships within a given dataset.
+
+```{r}
+train_data$admission_binary <- as.factor(train_data$admission_binary)
+if (levels(train_data$admission_binary)[1] == "0") {
+  train_data$admission_binary <- relevel(train_data$admission_binary, ref = "1")
+}
+svm_model <- svm(admission_binary ~ ., data = train_data, kernel = "radial", probability = TRUE)
+predictions <- predict(svm_model, newdata = test_data, probability = TRUE)
+predicted_probs <- attr(predictions, "probabilities")[, 2] 
+prediction_obj <- prediction(predicted_probs, test_data$admission_binary)
+roc_obj <- performance(prediction_obj, "tpr", "fpr")
+auc_obj <- performance(prediction_obj, measure = "auc")
+auc_value <- auc_obj@y.values[[1]]  
+plot(roc_obj, main = "ROC Curve", colorize = TRUE)
+abline(0, 1, lty = 2, col = "gray")  
+
+legend("bottomright", legend = paste("AUC =", round(auc_value, 3)), col = "red", lwd = 2, box.lty = 1)
+```
+
+The ROC curve has an area under the curve (AUC) valued at 0.781. This AUC indicates that the model has a good ability to discriminate between the positive and negative classes, albeit not excellent. A notable aspect of this curve is its progression towards the upper left corner before plateauing, which suggests that the model quickly achieves a high true positive rate with a relatively low increase in the false positive rate early in its threshold adjustments. The plateau indicates diminishing returns; beyond a certain point, lowering the threshold does not significantly increase sensitivity but does increase the likelihood of false positives. Overall, the model's performance, as depicted by this ROC curve, suggests it is fairly robust in distinguishing the class of interest from the others, making it potentially useful in practical applications where a balance between sensitivity and specificity is crucial.
+
+\newpage
+
+## Predicting on the Test Set With SVM
+
+```{r}
+
+# Make predictions on the test dataset using the best model
+test_predictions <- predict(best_model, newdata = test_data, type = "response")
+test_predictions_binary <- ifelse(test_predictions > 0.5, 1, 0)
+
+# Evaluate the best model's performance on the test data
+confusion_matrix <- table(Predicted = test_predictions_binary, Actual = test_data$admission_binary)
+confusionMatrix(confusion_matrix)
+
+accuracy <- mean(test_predictions_binary == test_data$admission_binary)
+print(paste("Test Accuracy:", accuracy))
+```
+
+The confusion matrix and accompanying statistics reveal the model's predictive capabilities. The matrix itself indicates that the model correctly predicted the negative class 1568 times but also misclassified 246 instances as negative when they were positive, suggesting a high sensitivity but low specificity, as further quantified by sensitivity and specificity scores of 0.98678 and 0.08889, respectively. This imbalance suggests the model is highly effective at detecting the negative class but struggles to accurately identify positive cases, which is also reflected in a low positive predictive value of 0.86439. The accuracy of the model stands at 85.64%, which, while seemingly high, is diminished by the very low kappa statistic of 0.1157, indicating minimal agreement beyond what would be expected by chance. Furthermore, the McNemar's test results suggest a significant difference in the type I and type II errors, corroborating the observed imbalance in predictive performance. The 'No Information Rate' and 'P-Value [Acc > NIR]' indicate that the model's accuracy is not substantially better than a naïve model that would predict the most frequent class for all observations. The 'Detection Rate' of 0.8346 and 'Detection Prevalence' of 0.97579 suggest that while the model frequently predicts the positive case, it does not do so accurately, as highlighted by the 'Balanced Accuracy' of only 53.784%, demonstrating the model's overall effectiveness is moderate and primarily skewed towards predicting the majority class accurately. This analysis underscores the need for further model adjustments or perhaps a reevaluation of the model choice or feature engineering to enhance its capacity to distinguish more effectively between classes, particularly improving its ability to detect the less prevalent positive class.
+
+
+# Conclusion 
+
+Throughout this project, we embarked on a comprehensive analysis to understand the predictive factors influencing MBA admissions, utilizing a variety of statistical models and data visualization techniques. We began by examining the distributions of GPA and GMAT scores among all applicants and those admitted, revealing insights into the academic thresholds pertinent to admissions decisions. Our exploration continued with the development and comparison of several predictive models, including logistic regression, SVM, boosting, random forests, and KNN, each evaluated through N-fold cross validation and confusion matrices to assess their performance and suitability for predicting admissions outcomes. The detailed examination of confusion matrices provided an in-depth look at each model’s accuracy and error types, guiding us towards refining our predictive approaches. The ROC curve analysis highlighted the trade-offs between sensitivity and specificity for SVM showing a promising balance, as indicated by its AUC value.  The project culminated in a critical evaluation of these models against various metrics, where logistic regression and SVM emerged as strong candidates due to their higher accuracy and ability to handle both linear and non-linear relationships in the data. This comprehensive analytical approach not only enhanced our understanding of the factors influencing admissions but also underscored the importance of selecting appropriate modeling techniques based on specific performance metrics. This project serves as a foundational step towards building more robust predictive models that can aid prospective students and administrative bodies in better understanding and streamlining the admissions process.
+
+
